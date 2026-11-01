@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EXILIUM Story Archive: working Auto
 // @namespace    ogas-gf2-auto
-// @version      3.12
+// @version      3.13
 // @description  Makes the Auto button on ogas.app/gf2/story advance lines on a timer that waits for voice lines, adds live volume sliders, resumes scenes at the line you left, and continues to the next scene.
 // @match        https://ogas.app/gf2/story/*
 // @run-at       document-start
@@ -33,11 +33,15 @@
     { key: "nextScene", label: "Continue to the next scene" },
     { key: "holdLastLine", label: "Stay on the last line when a scene ends" },
     { key: "tabTitle", label: "Scene name in the tab title" },
-    { key: "shortcuts", label: "Keyboard shortcuts (A, L, H, Space)" },
+    { key: "shortcuts", label: "Keyboard shortcuts (A, L, H and the next-line key)" },
     { key: "volumeButton", label: "Show the Volume button" },
   ];
   const SPEED_KEY = "ogas-gf2-speed";
   const NEXT_DELAY_KEY = "ogas-gf2-next-delay";
+  const ADVANCE_KEY_KEY = "ogas-gf2-advance-key";
+  const DEFAULT_ADVANCE_KEY = " ";
+  const RESERVED_KEYS = new Set(["a", "l", "h", "escape", "tab"]);
+  const MODIFIER_KEYS = new Set(["shift", "control", "alt", "meta", "capslock", "fn"]);
   const PROGRESS_KEY = "ogas-gf2-progress";
   const PROGRESS_LIMIT = 50;
   const SPEEDS = [1, 1.5, 2, 3];
@@ -51,7 +55,7 @@
   const LANG_TABLE = /\/Table\/LangPackageTable\w+Data\.json/;
   const SCENE_TABLE = /\/Table\/AvgContentData(Gl)?\.json/;
   const AUTO_LABEL = "(A)uto";
-  const SHORTCUTS_HINT = "A: Auto · L: Log · H: Hide UI · Space: next line";
+
   const FEATURE_DEFAULTS = { volumeButton: false };
   const SHORTCUT_LABELS = new Map([
     ["Auto", { marked: AUTO_LABEL, plain: "Auto" }],
@@ -65,9 +69,6 @@
   const SKIP_STALL_MS = 15000;
   const DEFAULT_NEXT_DELAY_S = 10;
   const MAX_NEXT_DELAY_S = 120;
-  const REWIND_RESTART_TIMEOUT_MS = 3000;
-  const REWIND_SETTLE_MS = 150;
-  const REWIND_MAX_STEPS = 3;
   const MEDIA_OVERRUN_MS = 3000;
   const UNKNOWN_LENGTH_LIMIT_MS = 120000;
   const BOOK_FILE = /\/Utage\/.+\/([^/?]+)\.book\.json(\?|$)/;
@@ -99,7 +100,6 @@
     while (!condition() && performance.now() - started < timeoutMs) await sleep(30);
   };
   const clamp01 = (value) => Math.min(1, Math.max(0, value));
-  const countOf = (lines, text) => lines.filter((line) => line === text).length;
   const el = (tag, props = {}, children = []) => {
     const node = Object.assign(document.createElement(tag), props);
     node.append(...children);
@@ -122,6 +122,11 @@
   const clampDelay = (seconds) => Math.min(MAX_NEXT_DELAY_S, Math.max(0, Math.round(seconds)));
   const storedDelay = Number.parseFloat(readStorage(NEXT_DELAY_KEY) ?? "");
   let nextDelaySeconds = Number.isFinite(storedDelay) ? clampDelay(storedDelay) : DEFAULT_NEXT_DELAY_S;
+  let advanceKey = readStorage(ADVANCE_KEY_KEY) || DEFAULT_ADVANCE_KEY;
+  let keyCapture = null;
+  const keyName = (key) => (key === " " ? "Space" : key.length === 1 ? key.toUpperCase() : key);
+  const isAdvanceKey = (event) => event.key.toLowerCase() === advanceKey.toLowerCase();
+  const shortcutsHint = () => `A: Auto · L: Log · H: Hide UI · ${keyName(advanceKey)}: next line`;
   const storedSpeed = Number(readStorage(SPEED_KEY));
   const features = readJson(FEATURES_KEY, {});
   const on = (key) => features[key] ?? FEATURE_DEFAULTS[key] ?? true;
@@ -138,7 +143,6 @@
   let lastBlockingEndAt = 0;
   let pausedAt = null;
   let lastAdvanceAt = 0;
-  let lastScenarioLoadAt = 0;
   let muteForSkip = false;
 
   let inScene = false;
@@ -148,10 +152,8 @@
   let leaveRequestedAt = -Infinity;
   let lineCount = 0;
   let lastCountedText = null;
-  let sceneLines = [];
   let recording = false;
   let skipping = false;
-  let rewinding = false;
   let resumeBar = null;
   let pendingNext = null;
   let finalBook = null;
@@ -241,7 +243,6 @@
     on("holdLastLine") &&
     inScene &&
     !skipping &&
-    !rewinding &&
     finalBook?.id === lastIdOf(currentSceneIds) &&
     finalBook.textCount > 0 &&
     lineCount - finalBook.startLine === finalBook.textCount;
@@ -250,9 +251,6 @@
   window.fetch = function (input, ...rest) {
     const url = typeof input === "string" ? input : input?.url ?? String(input);
     const request = originalFetch.call(this, input, ...rest);
-    if (/\/Utage\//.test(url) && !/AdvBookAssetPathMapping/.test(url)) {
-      request.then(() => (lastScenarioLoadAt = performance.now())).catch(() => {});
-    }
     const bookId = BOOK_FILE.exec(url)?.[1];
     if (bookId) {
       request
@@ -368,7 +366,6 @@
     if (!text || text === lastCountedText) return;
     lastCountedText = text;
     lineCount += 1;
-    sceneLines.push(text);
     if (recording) recordProgress(text);
   };
 
@@ -428,6 +425,10 @@
       .ogas-feature-row { display: flex; align-items: center; gap: 8px; cursor: pointer; white-space: nowrap; }
       .ogas-feature-row + .ogas-feature-row { margin-top: 8px; }
       .ogas-feature-row input { margin: 0; accent-color: #ffd166; }
+      .ogas-key-btn {
+        min-width: 4.5em; padding: 2px 8px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.35);
+        background: rgba(255, 255, 255, 0.08); color: #fff; font: inherit; cursor: pointer;
+      }
       .ogas-delay-row input {
         width: 3.5em; padding: 2px 4px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.35);
         background: rgba(255, 255, 255, 0.08); color: #fff; font: inherit; text-align: right;
@@ -472,7 +473,7 @@
     return { element, label };
   };
 
-  const speedLabel = () => (rewinding ? "Rewinding…" : skipping ? "Forwarding…" : `${speed}x`);
+  const speedLabel = () => (skipping ? "Forwarding…" : `${speed}x`);
   const showSpeedLabel = () => {
     if (speedControl) speedControl.text.textContent = speedLabel();
   };
@@ -691,18 +692,6 @@
     offerNextScene(next);
   };
 
-  const backBlockedReason = () => {
-    if (!inScene || !currentSceneIds) return "Open a scene to go back";
-    if (rewinding || skipping) return "Still moving, try again in a moment";
-    if (resumeBar) return "Choose Resume or Start over first";
-    if (sceneLines.length < 2) return "Already at the first line";
-    return null;
-  };
-
-  const occurrenceAt = (lines, index) => countOf(lines.slice(0, index + 1), lines[index]);
-  const isShowingOccurrence = (text, occurrence) =>
-    lastCountedText === text && countOf(sceneLines, text) >= occurrence;
-
   const endPromptShowing = () => Boolean(pendingNext || endBar);
   const dismissEndBar = () => {
     endBar?.element.remove();
@@ -732,64 +721,8 @@
     else showEndBar();
   };
 
-  const restartScene = async () => {
-    const oldScreen = sceneScreen();
-    const staleText = currentLine();
-    const restartRequestedAt = performance.now();
-    openScene(currentSceneIds);
-    await waitFor(() => {
-      const screen = sceneScreen();
-      if (!screen) return false;
-      return lastScenarioLoadAt > restartRequestedAt || screen !== oldScreen || currentLine() !== staleText;
-    }, REWIND_RESTART_TIMEOUT_MS);
-    await sleep(REWIND_SETTLE_MS);
-    inScene = true;
-    lineCount = 0;
-    sceneLines = [];
-    lastCountedText = currentLine() === staleText ? staleText : null;
-    recording = false;
-    countLine();
-  };
-
-  const replayTo = async (history, targetIndex) => {
-    const targetText = history[targetIndex];
-    const targetSeen = occurrenceAt(history, targetIndex);
-    const laterText = history[targetIndex + 1];
-    const laterSeen = occurrenceAt(history, targetIndex + 1);
-    setSkipping(true);
-    await restartScene();
-    return skipUntil(
-      () => isShowingOccurrence(targetText, targetSeen),
-      () => isShowingOccurrence(laterText, laterSeen),
-    );
-  };
-
-  const goBackOneLine = async () => {
-    const blocked = backBlockedReason();
-    if (blocked) return showToast(blocked);
-    const history = sceneLines.slice();
-    const current = history.length - 1;
-    const earliest = Math.max(0, current - REWIND_MAX_STEPS);
-    showToast("Going back one line…");
-    rewinding = true;
-    let target = current - 1;
-    let arrived = await replayTo(history, target);
-    while (!arrived && inScene && target > earliest) {
-      target -= 1;
-      arrived = await replayTo(history, target);
-    }
-    rewinding = false;
-    showSpeedLabel();
-    if (lastCountedText) recordProgress(lastCountedText);
-    const stepsBack = current - target;
-    if (!arrived) showToast("Couldn't go back here; carrying on from this line");
-    else if (stepsBack === 1) showToast("Back one line");
-    else showToast(`Back ${stepsBack} lines (the line in between can't be replayed)`);
-  };
-
   const enterScene = () => {
     inScene = true;
-    if (rewinding) return;
     sceneEnteredAt = performance.now();
     endHeld = false;
     leavingScene = false;
@@ -798,7 +731,6 @@
     currentSceneIds = sceneIdsFromUrl();
     loadSceneOrder();
     lineCount = 0;
-    sceneLines = [];
     lastCountedText = null;
     const saved = loadProgressMap()[sceneKey()];
     recording = !(on("resume") && saved?.line > 1);
@@ -808,7 +740,6 @@
 
   const leaveScene = () => {
     inScene = false;
-    if (rewinding) return;
     hideResumeBar();
     if (recording) forgetProgress();
     recording = false;
@@ -846,7 +777,7 @@
     }
   };
   const hintAutoButton = (button) => {
-    const hint = on("shortcuts") ? SHORTCUTS_HINT : "";
+    const hint = on("shortcuts") ? shortcutsHint() : "";
     if (button.title !== hint) button.title = hint;
   };
   const toggleLog = () => {
@@ -898,6 +829,38 @@
       input,
       el("span", { textContent: "s" }),
     ]);
+  };
+
+  const buildAdvanceKeyRow = () => {
+    const button = el("button", { type: "button", className: "ogas-key-btn", textContent: keyName(advanceKey) });
+    const stopCapture = () => {
+      keyCapture = null;
+      button.textContent = keyName(advanceKey);
+      button.blur();
+    };
+    button.addEventListener("click", () => {
+      button.textContent = "Press a key…";
+      keyCapture = (event) => {
+        const key = event.key.toLowerCase();
+        if (MODIFIER_KEYS.has(key)) return;
+        if (key === "escape") return stopCapture();
+        if (RESERVED_KEYS.has(key)) {
+          showToast(`${keyName(event.key)} is already a shortcut`);
+          return stopCapture();
+        }
+        advanceKey = event.key;
+        writeStorage(ADVANCE_KEY_KEY, advanceKey);
+        stopCapture();
+      };
+    });
+    document.addEventListener(
+      "pointerdown",
+      (event) => {
+        if (keyCapture && event.target !== button) stopCapture();
+      },
+      true,
+    );
+    return el("div", { className: "ogas-feature-row ogas-key-row" }, [el("span", { textContent: "Next line key" }), button]);
   };
 
   const buildAboutRow = () => {
@@ -954,6 +917,7 @@
     settingsControl ??= buildToolMenu(last, SETTINGS_ICON, "Settings", [
       ...FEATURES.map(buildFeatureRow),
       buildDelayRow(),
+      buildAdvanceKeyRow(),
       buildAboutRow(),
     ]);
     const rect = last.getBoundingClientRect();
@@ -1172,19 +1136,24 @@
   };
 
   const onKeyDown = (event) => {
+    if (keyCapture) {
+      consume(event);
+      keyCapture(event);
+      return;
+    }
     if (event.key === "Escape") {
       leaveRequestedAt = performance.now();
       dismissEndPrompts();
     }
     if (!on("shortcuts") || event.ctrlKey || event.metaKey || event.altKey || event.repeat) return;
     if (isTyping(event.target)) return;
-    if (pendingNext && event.key === " ") {
+    if (pendingNext && isAdvanceKey(event)) {
       consume(event);
       goToPendingNext();
       return;
     }
     if (!sceneScreen()) return;
-    if (event.key === " ") {
+    if (isAdvanceKey(event)) {
       consume(event);
       if (resumeBar) resume(resumeBar.target);
       else if (!skipping) advance();
@@ -1201,7 +1170,6 @@
 
   const COMMANDS = new Map([
     ["next", advance],
-    ["back", goBackOneLine],
     ["auto", toggleAuto],
   ]);
 
