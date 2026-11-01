@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EXILIUM Story Archive: working Auto
 // @namespace    ogas-gf2-auto
-// @version      3.14
+// @version      3.15
 // @description  Makes the Auto button on ogas.app/gf2/story advance lines on a timer that waits for voice lines, adds live volume sliders, resumes scenes at the line you left, and continues to the next scene.
 // @match        https://ogas.app/gf2/story/*
 // @run-at       document-start
@@ -115,8 +115,15 @@
   const sceneLoading = () => Boolean(document.querySelector(".spinner"));
   const sceneUiAway = () =>
     Boolean(document.querySelector(".overlay")) || !document.querySelector(".scenario .controls");
-  const currentLine = () =>
-    document.querySelector(".avg-window .text, .narrator-window .text")?.textContent.replace(/\s+/g, " ").trim() || "";
+  const inlineSpeakerLabel = (textBox) => {
+    const first = textBox.firstChild;
+    return first?.nodeName === "SPAN" && first.textContent.trim().endsWith(":") ? first.textContent : "";
+  };
+  const currentLine = () => {
+    const textBox = document.querySelector(".avg-window .text, .narrator-window .text");
+    if (!textBox) return "";
+    return textBox.textContent.slice(inlineSpeakerLabel(textBox).length).replace(/\s+/g, " ").trim();
+  };
   const isTyping = (target) => Boolean(target.matches?.("input, textarea, select"));
   const consume = (event) => {
     event.preventDefault();
