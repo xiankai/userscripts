@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EXILIUM Story Archive: working Auto
 // @namespace    ogas-gf2-auto
-// @version      3.13
+// @version      3.14
 // @description  Makes the Auto button on ogas.app/gf2/story advance lines on a timer that waits for voice lines, adds live volume sliders, resumes scenes at the line you left, and continues to the next scene.
 // @match        https://ogas.app/gf2/story/*
 // @run-at       document-start
@@ -16,10 +16,16 @@
   const SETTINGS = {
     msPerChar: 60,
     bonusChars: 25,
-    linePauseMs: 2500,
+    afterVoiceMs: 500,
+    emptyLinePauseMs: 2500,
     voiceGraceMs: 900,
     tickMs: 200,
   };
+  const SCRIPT_CHAR_MS = [
+    [/\p{Script=Han}/u, 110],
+    [/\p{Script=Hangul}/u, 85],
+    [/[\p{Script=Hiragana}\p{Script=Katakana}]/u, 80],
+  ];
   const AUTO_KEY = "ogas-gf2-auto-enabled";
   const VOLUME_KEY = "ogas-gf2-volumes";
   const FEATURES_KEY = "ogas-gf2-features";
@@ -44,7 +50,7 @@
   const MODIFIER_KEYS = new Set(["shift", "control", "alt", "meta", "capslock", "fn"]);
   const PROGRESS_KEY = "ogas-gf2-progress";
   const PROGRESS_LIMIT = 50;
-  const SPEEDS = [1, 1.5, 2, 3];
+  const SPEEDS = [1, 1.25, 1.5, 2];
   const VOLUME_CHANNELS = [
     { key: "master", label: "Master" },
     { key: "bgm", label: "BGM" },
@@ -134,7 +140,9 @@
     features[key] = value;
     writeStorage(FEATURES_KEY, JSON.stringify(features));
   };
-  let speed = SPEEDS.includes(storedSpeed) ? storedSpeed : 1;
+  const nearestSpeed = (value) =>
+    SPEEDS.reduce((best, step) => (Math.abs(step - value) < Math.abs(best - value) ? step : best), SPEEDS[0]);
+  let speed = Number.isFinite(storedSpeed) && storedSpeed > 0 ? nearestSpeed(storedSpeed) : 1;
   const paced = (ms) => ms / speed;
 
   let lastText = null;
@@ -1020,19 +1028,26 @@
     screen.click();
   };
 
+  const charMs = (char) => SCRIPT_CHAR_MS.find(([pattern]) => pattern.test(char))?.[1] ?? SETTINGS.msPerChar;
+  const readingMs = (line) =>
+    [...line].reduce((total, char) => total + charMs(char), SETTINGS.bonusChars * SETTINGS.msPerChar);
+
   const waitWindow = (line, now) => {
     if (!line) {
       const start = Math.max(textChangedAt, lastBlockingEndAt);
-      return { start, due: start + SETTINGS.linePauseMs };
+      return { start, due: start + SETTINGS.emptyLinePauseMs };
     }
-    const readingDone = textChangedAt + paced((line.length + SETTINGS.bonusChars) * SETTINGS.msPerChar);
+    const readingDone = textChangedAt + paced(readingMs(line));
     const voiced = on("waitForVoice") && lastVoiceStartAt >= textChangedAt - SETTINGS.tickMs;
     const voiceRemaining = voiced ? playingVoiceRemainingMs() : null;
     const voiceDone = !voiced ? 0 : voiceRemaining === null ? lastBlockingEndAt : now + voiceRemaining;
-    const contentDone = Math.max(readingDone, voiceDone);
     return {
       start: textChangedAt,
-      due: Math.max(contentDone + SETTINGS.linePauseMs, textChangedAt + SETTINGS.voiceGraceMs),
+      due: Math.max(
+        readingDone,
+        voiced ? voiceDone + SETTINGS.afterVoiceMs : 0,
+        textChangedAt + SETTINGS.voiceGraceMs,
+      ),
     };
   };
 
