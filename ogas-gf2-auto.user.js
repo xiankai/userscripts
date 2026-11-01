@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EXILIUM Story Archive: working Auto
 // @namespace    ogas-gf2-auto
-// @version      3.11
+// @version      3.12
 // @description  Makes the Auto button on ogas.app/gf2/story advance lines on a timer that waits for voice lines, adds live volume sliders, resumes scenes at the line you left, and continues to the next scene.
 // @match        https://ogas.app/gf2/story/*
 // @run-at       document-start
@@ -37,6 +37,7 @@
     { key: "volumeButton", label: "Show the Volume button" },
   ];
   const SPEED_KEY = "ogas-gf2-speed";
+  const NEXT_DELAY_KEY = "ogas-gf2-next-delay";
   const PROGRESS_KEY = "ogas-gf2-progress";
   const PROGRESS_LIMIT = 50;
   const SPEEDS = [1, 1.5, 2, 3];
@@ -62,7 +63,8 @@
   const SKIP_CLICK_MS = 60;
   const SKIP_STEP_WAIT_MS = 150;
   const SKIP_STALL_MS = 15000;
-  const NEXT_SCENE_DELAY_MS = 5000;
+  const DEFAULT_NEXT_DELAY_S = 10;
+  const MAX_NEXT_DELAY_S = 120;
   const REWIND_RESTART_TIMEOUT_MS = 3000;
   const REWIND_SETTLE_MS = 150;
   const REWIND_MAX_STEPS = 3;
@@ -117,6 +119,9 @@
 
   let enabled = readStorage(AUTO_KEY) === "1";
   const volumes = { master: 1, bgm: 1, sfx: 1, voice: 1, ...readJson(VOLUME_KEY, {}) };
+  const clampDelay = (seconds) => Math.min(MAX_NEXT_DELAY_S, Math.max(0, Math.round(seconds)));
+  const storedDelay = Number.parseFloat(readStorage(NEXT_DELAY_KEY) ?? "");
+  let nextDelaySeconds = Number.isFinite(storedDelay) ? clampDelay(storedDelay) : DEFAULT_NEXT_DELAY_S;
   const storedSpeed = Number(readStorage(SPEED_KEY));
   const features = readJson(FEATURES_KEY, {});
   const on = (key) => features[key] ?? FEATURE_DEFAULTS[key] ?? true;
@@ -423,6 +428,10 @@
       .ogas-feature-row { display: flex; align-items: center; gap: 8px; cursor: pointer; white-space: nowrap; }
       .ogas-feature-row + .ogas-feature-row { margin-top: 8px; }
       .ogas-feature-row input { margin: 0; accent-color: #ffd166; }
+      .ogas-delay-row input {
+        width: 3.5em; padding: 2px 4px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.35);
+        background: rgba(255, 255, 255, 0.08); color: #fff; font: inherit; text-align: right;
+      }
       .ogas-about { margin-top: 12px; padding-top: 10px; border-top: 1px solid rgba(255, 255, 255, 0.15); opacity: 0.75; }
       .ogas-about a { color: #ffd166; }
       .ogas-vol-row output { text-align: right; font-variant-numeric: tabular-nums; opacity: 0.8; }
@@ -663,7 +672,11 @@
     if (shownOver) element.classList.add("ogas-end");
     const update = () => {
       if (sceneScreen() !== shownOver) return cancelPendingNext();
-      const left = NEXT_SCENE_DELAY_MS - (performance.now() - startedAt);
+      if (nextDelaySeconds === 0) {
+        label.textContent = "Next scene ready";
+        return;
+      }
+      const left = nextDelaySeconds * 1000 - (performance.now() - startedAt);
       if (left <= 0) return goToPendingNext();
       label.textContent = `Next scene in ${Math.ceil(left / 1000)}s`;
     };
@@ -866,6 +879,27 @@
     return el("label", { className: "ogas-feature-row" }, [box, el("span", { textContent: label })]);
   };
 
+  const buildDelayRow = () => {
+    const input = el("input", {
+      type: "number",
+      min: "0",
+      max: String(MAX_NEXT_DELAY_S),
+      step: "1",
+      value: String(nextDelaySeconds),
+    });
+    input.addEventListener("change", () => {
+      const seconds = Number.parseFloat(input.value);
+      nextDelaySeconds = Number.isFinite(seconds) ? clampDelay(seconds) : DEFAULT_NEXT_DELAY_S;
+      input.value = String(nextDelaySeconds);
+      writeStorage(NEXT_DELAY_KEY, String(nextDelaySeconds));
+    });
+    return el("label", { className: "ogas-feature-row ogas-delay-row", title: "0 waits for your choice" }, [
+      el("span", { textContent: "Go to the next scene after" }),
+      input,
+      el("span", { textContent: "s" }),
+    ]);
+  };
+
   const buildAboutRow = () => {
     const version = typeof GM_info === "undefined" ? "" : ` v${GM_info.script.version}`;
     const link = (textContent, href) => el("a", { textContent, href, target: "_blank", rel: "noopener" });
@@ -919,6 +953,7 @@
     volumeControl ??= buildToolMenu(last, SPEAKER_ICON, "Volume", VOLUME_CHANNELS.map(buildVolumeRow));
     settingsControl ??= buildToolMenu(last, SETTINGS_ICON, "Settings", [
       ...FEATURES.map(buildFeatureRow),
+      buildDelayRow(),
       buildAboutRow(),
     ]);
     const rect = last.getBoundingClientRect();
