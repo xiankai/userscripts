@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EXILIUM Story Archive: working Auto
 // @namespace    ogas-gf2-auto
-// @version      3.9
+// @version      3.10
 // @description  Makes the Auto button on ogas.app/gf2/story advance lines on a timer that waits for voice lines, adds live volume sliders, resumes scenes at the line you left, and continues to the next scene.
 // @match        https://ogas.app/gf2/story/*
 // @run-at       document-start
@@ -33,7 +33,8 @@
     { key: "nextScene", label: "Continue to the next scene" },
     { key: "holdLastLine", label: "Stay on the last line when a scene ends" },
     { key: "tabTitle", label: "Scene name in the tab title" },
-    { key: "shortcuts", label: "Keyboard shortcuts (A, Space, ←)" },
+    { key: "shortcuts", label: "Keyboard shortcuts (A, L, H, Space)" },
+    { key: "volumeButton", label: "Show the Volume button" },
   ];
   const SPEED_KEY = "ogas-gf2-speed";
   const PROGRESS_KEY = "ogas-gf2-progress";
@@ -49,7 +50,13 @@
   const LANG_TABLE = /\/Table\/LangPackageTable\w+Data\.json/;
   const SCENE_TABLE = /\/Table\/AvgContentData(Gl)?\.json/;
   const AUTO_LABEL = "(A)uto";
-  const SHORTCUTS_HINT = "A: toggle Auto · Space: next line · ←: back one line";
+  const SHORTCUTS_HINT = "A: Auto · L: Log · H: Hide UI · Space: next line";
+  const FEATURE_DEFAULTS = { volumeButton: false };
+  const SHORTCUT_LABELS = new Map([
+    ["Auto", { marked: AUTO_LABEL, plain: "Auto" }],
+    ["Log", { marked: "(L)og", plain: "Log" }],
+    ["Hide UI", { marked: "(H)ide\u00a0UI", plain: "Hide\u00a0UI" }],
+  ]);
   const AUDIO_FILE = /\.(opus|ogg|mp3|m4a|wav)(\?|$)/i;
   const MIN_ADVANCE_GAP_MS = 400;
   const SKIP_CLICK_MS = 60;
@@ -99,7 +106,7 @@
   const sceneScreen = () => document.querySelector(".scenario");
   const sceneLoading = () => Boolean(document.querySelector(".spinner"));
   const sceneUiAway = () =>
-    Boolean(document.querySelector(".scenario .overlay")) || !document.querySelector(".scenario .controls");
+    Boolean(document.querySelector(".overlay")) || !document.querySelector(".scenario .controls");
   const currentLine = () =>
     document.querySelector(".avg-window .text, .narrator-window .text")?.textContent.replace(/\s+/g, " ").trim() || "";
   const isTyping = (target) => Boolean(target.matches?.("input, textarea, select"));
@@ -112,7 +119,7 @@
   const volumes = { master: 1, bgm: 1, sfx: 1, voice: 1, ...readJson(VOLUME_KEY, {}) };
   const storedSpeed = Number(readStorage(SPEED_KEY));
   const features = readJson(FEATURES_KEY, {});
-  const on = (key) => features[key] !== false;
+  const on = (key) => features[key] ?? FEATURE_DEFAULTS[key] ?? true;
   const setFeature = (key, value) => {
     features[key] = value;
     writeStorage(FEATURES_KEY, JSON.stringify(features));
@@ -788,15 +795,36 @@
   const findAutoButton = () =>
     [...document.querySelectorAll(".ctrl-btn")].find((button) => isAutoLabel(button.textContent.trim()));
   const isAutoLabel = (text) => text === "Auto" || text === AUTO_LABEL;
-  const labelAutoButton = (button) => {
-    const content = button.querySelector(".content") ?? button;
-    const label = [...content.childNodes].find(
-      (node) => node.nodeType === Node.TEXT_NODE && isAutoLabel(node.textContent.trim()),
-    );
-    const wanted = on("shortcuts") ? AUTO_LABEL : "Auto";
-    if (label && label.textContent.trim() !== wanted) label.textContent = ` ${wanted}`;
+  const plainLabel = (text) =>
+    text
+      .replace(/\s+/g, " ")
+      .trim()
+      .replace(/^\((\w)\)/, "$1");
+  const controlButtons = () => [...document.querySelectorAll(".scenario .controls .ctrl-btn")];
+  const clickControl = (name) => controlButtons().find((button) => plainLabel(button.textContent) === name)?.click();
+  const labelShortcutButtons = () => {
+    for (const button of controlButtons()) {
+      const content = button.querySelector(".content") ?? button;
+      const label = [...content.childNodes].find((node) => node.nodeType === Node.TEXT_NODE && node.textContent.trim());
+      const names = label && SHORTCUT_LABELS.get(plainLabel(label.textContent));
+      if (!names) continue;
+      const wanted = on("shortcuts") ? names.marked : names.plain;
+      if (label.textContent.trim() !== wanted) label.textContent = ` ${wanted}`;
+    }
+  };
+  const hintAutoButton = (button) => {
     const hint = on("shortcuts") ? SHORTCUTS_HINT : "";
     if (button.title !== hint) button.title = hint;
+  };
+  const toggleLog = () => {
+    const close = document.querySelector(".overlay .close-btn");
+    if (close) close.click();
+    else clickControl("Log");
+  };
+  const toggleHiddenUi = () => {
+    if (document.querySelector(".overlay")) return;
+    if (controlButtons().length) clickControl("Hide UI");
+    else sceneScreen()?.click();
   };
 
   const buildVolumeRow = ({ key, label }) => {
@@ -877,7 +905,11 @@
     const previous = leftButtons.at(-2)?.getBoundingClientRect();
     const gap = previous ? rect.left - previous.right : 3;
     let left = rect.right + gap;
-    for (const menu of [volumeControl, settingsControl]) {
+    if (!on("volumeButton")) {
+      volumeControl.style.display = "none";
+      volumeControl.querySelector(".ogas-vol-panel").hidden = true;
+    }
+    for (const menu of on("volumeButton") ? [volumeControl, settingsControl] : [settingsControl]) {
       menu.style.display = "block";
       menu.style.top = `${rect.top}px`;
       menu.style.left = `${left}px`;
@@ -939,10 +971,11 @@
   };
 
   const paintControls = () => {
+    labelShortcutButtons();
     const autoButton = findAutoButton();
     if (autoButton) {
       ensureStyles();
-      labelAutoButton(autoButton);
+      hintAutoButton(autoButton);
       autoButton.classList.toggle("ogas-auto-on", enabled);
       autoButton.setAttribute("aria-pressed", String(enabled));
       paintAutoIcon(autoButton);
@@ -1094,11 +1127,14 @@
       consume(event);
       if (resumeBar) resume(resumeBar.target);
       else if (!skipping) advance();
-    } else if (event.key === "ArrowLeft") {
-      consume(event);
-      goBackOneLine();
     } else if (event.key.toLowerCase() === "a") {
       toggleAuto();
+    } else if (event.key.toLowerCase() === "l") {
+      consume(event);
+      toggleLog();
+    } else if (event.key.toLowerCase() === "h") {
+      consume(event);
+      toggleHiddenUi();
     }
   };
 
