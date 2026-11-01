@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EXILIUM Story Archive: working Auto
 // @namespace    ogas-gf2-auto
-// @version      3.7
+// @version      3.8
 // @description  Makes the Auto button on ogas.app/gf2/story advance lines on a timer that waits for voice lines, adds live volume sliders, resumes scenes at the line you left, and continues to the next scene.
 // @match        https://ogas.app/gf2/story/*
 // @run-at       document-start
@@ -95,6 +95,7 @@
     return node;
   };
   const sceneScreen = () => document.querySelector(".scenario");
+  const sceneLoading = () => Boolean(document.querySelector(".spinner"));
   const sceneUiAway = () =>
     Boolean(document.querySelector(".scenario .overlay")) || !document.querySelector(".scenario .controls");
   const currentLine = () =>
@@ -943,7 +944,7 @@
 
   const paintCountdown = (line, now) => {
     const autoButton = findAutoButton();
-    const visible = on("countdown") && enabled && inScene && !skipping && !resumeBar && autoButton;
+    const visible = on("countdown") && enabled && inScene && !sceneLoading() && !skipping && !resumeBar && autoButton;
     if (!visible) {
       if (countdown) countdown.root.style.display = "none";
       return;
@@ -978,6 +979,11 @@
     if (!inScene) enterScene();
 
     const now = performance.now();
+    if (sceneLoading()) {
+      textChangedAt = now;
+      paintCountdown("", now);
+      return;
+    }
     if (on("pauseWhenAway") && sceneUiAway()) {
       pausedAt ??= now;
       paintCountdown("", now);
