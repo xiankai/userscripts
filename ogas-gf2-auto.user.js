@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EXILIUM Story Archive: working Auto
 // @namespace    ogas-gf2-auto
-// @version      3.10
+// @version      3.11
 // @description  Makes the Auto button on ogas.app/gf2/story advance lines on a timer that waits for voice lines, adds live volume sliders, resumes scenes at the line you left, and continues to the next scene.
 // @match        https://ogas.app/gf2/story/*
 // @run-at       document-start
@@ -151,6 +151,8 @@
   let pendingNext = null;
   let finalBook = null;
   let endHeld = false;
+  let endBar = null;
+  let leavingScene = false;
   let nextSceneOf = null;
   let menuOf = null;
   let menuData = null;
@@ -450,17 +452,13 @@
     toastTimer = setTimeout(() => (toast.style.opacity = "0"), 2000);
   };
 
-  const showBar = (primaryText, onPrimary, secondaryText, onSecondary) => {
+  const showBar = (...actions) => {
     ensureStyles();
     const label = el("span");
-    const primary = el("button", {
-      type: "button",
-      className: "ogas-resume-primary",
-      textContent: primaryText,
-      onclick: onPrimary,
-    });
-    const secondary = el("button", { type: "button", textContent: secondaryText, onclick: onSecondary });
-    const element = el("div", { className: "ogas-resume" }, [label, primary, secondary]);
+    const buttons = actions.map(([textContent, onclick], index) =>
+      el("button", { type: "button", className: index === 0 ? "ogas-resume-primary" : "", textContent, onclick }),
+    );
+    const element = el("div", { className: "ogas-resume" }, [label, ...buttons]);
     document.body.appendChild(element);
     return { element, label };
   };
@@ -531,7 +529,7 @@
   };
 
   const offerResume = (saved) => {
-    const bar = showBar("Resume", () => resume(saved.line), "Start over", startOver);
+    const bar = showBar(["Resume", () => resume(saved.line)], ["Start over", startOver]);
     bar.label.textContent = `Resume at line ${saved.line}?`;
     resumeBar = { ...bar, target: saved.line };
   };
@@ -656,9 +654,12 @@
 
   const offerNextScene = (ids) => {
     cancelPendingNext();
-    const { element, label } = showBar("Go now", goToPendingNext, "Stay here", cancelPendingNext);
-    const startedAt = performance.now();
     const shownOver = sceneScreen();
+    const actions = [["Go now", goToPendingNext]];
+    if (shownOver) actions.push(["Back to list", backToList]);
+    actions.push(["Stay here", cancelPendingNext]);
+    const { element, label } = showBar(...actions);
+    const startedAt = performance.now();
     if (shownOver) element.classList.add("ogas-end");
     const update = () => {
       if (sceneScreen() !== shownOver) return cancelPendingNext();
@@ -689,17 +690,33 @@
   const isShowingOccurrence = (text, occurrence) =>
     lastCountedText === text && countOf(sceneLines, text) >= occurrence;
 
+  const endPromptShowing = () => Boolean(pendingNext || endBar);
+  const dismissEndBar = () => {
+    endBar?.element.remove();
+    endBar = null;
+  };
+  const dismissEndPrompts = () => {
+    cancelPendingNext();
+    dismissEndBar();
+  };
+  const backToList = () => {
+    dismissEndPrompts();
+    leavingScene = true;
+    sceneScreen()?.click();
+  };
+  const showEndBar = () => {
+    endBar = showBar(["Back to list", backToList], ["Stay here", dismissEndBar]);
+    endBar.label.textContent = "End of the scene";
+    endBar.element.classList.add("ogas-end");
+  };
   const holdAtEnd = async () => {
-    if (endHeld) return;
     endHeld = true;
+    if (endPromptShowing()) return;
     const heldIds = currentSceneIds;
     const next = on("nextScene") ? (await loadSceneOrder()).get(heldIds) : null;
-    if (currentSceneIds !== heldIds) {
-      endHeld = false;
-      return;
-    }
+    if (currentSceneIds !== heldIds || endPromptShowing()) return;
     if (next) offerNextScene(next);
-    else showToast("End of the scene. Click once more to return to the list");
+    else showEndBar();
   };
 
   const restartScene = async () => {
@@ -762,6 +779,8 @@
     if (rewinding) return;
     sceneEnteredAt = performance.now();
     endHeld = false;
+    leavingScene = false;
+    dismissEndBar();
     currentSceneKey = location.pathname + location.search;
     currentSceneIds = sceneIdsFromUrl();
     loadSceneOrder();
@@ -781,6 +800,7 @@
     if (recording) forgetProgress();
     recording = false;
     currentSceneKey = null;
+    dismissEndBar();
     if (on("nextScene") && !endHeld) continueToNextScene(currentSceneIds);
     currentSceneIds = null;
   };
@@ -995,7 +1015,7 @@
   const advance = () => {
     const screen = sceneScreen();
     if (!screen) return;
-    if (atFinalLine() && !endHeld) return holdAtEnd(); // stack-reviewer-ignore: holds only the first advance; endHeld is then true, so the next one passes and ends the scene (checked live with nextScene off)
+    if (atFinalLine() && !leavingScene) return holdAtEnd();
     lastAdvanceAt = performance.now();
     textChangedAt = lastAdvanceAt;
     screen.click();
@@ -1060,7 +1080,10 @@
       return;
     }
     if (!inScene) enterScene();
-    if (endHeld && !atFinalLine()) endHeld = false;
+    if (endHeld && !atFinalLine()) {
+      endHeld = false;
+      dismissEndPrompts();
+    }
 
     const now = performance.now();
     if (sceneLoading()) {
@@ -1089,7 +1112,10 @@
     if (!enabled || document.hidden || skipping || resumeBar) return;
     if (on("waitForVoice") ? mediaStillPlaying() : cutscenePlaying()) return;
     if (now < waitWindow(line, now).due || now - lastAdvanceAt < MIN_ADVANCE_GAP_MS) return;
-    if (atFinalLine()) return holdAtEnd();
+    if (atFinalLine()) {
+      if (!endHeld && !leavingScene) holdAtEnd();
+      return;
+    }
     advance();
   };
 
@@ -1104,7 +1130,7 @@
     }
     if (resumeBar && event.isTrusted && event.target.closest?.(".scenario")) startOver();
     const onScene = event.isTrusted && !button && event.target.closest?.(".scenario");
-    if (onScene && atFinalLine() && !endHeld) { // stack-reviewer-ignore: only the first click on the last line is held; once endHeld is true the next click reaches the site and leaves the scene
+    if (onScene && atFinalLine() && !leavingScene) {
       consume(event);
       holdAtEnd();
     }
@@ -1113,7 +1139,7 @@
   const onKeyDown = (event) => {
     if (event.key === "Escape") {
       leaveRequestedAt = performance.now();
-      cancelPendingNext();
+      dismissEndPrompts();
     }
     if (!on("shortcuts") || event.ctrlKey || event.metaKey || event.altKey || event.repeat) return;
     if (isTyping(event.target)) return;
