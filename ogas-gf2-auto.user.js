@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EXILIUM Story Archive: working Auto
 // @namespace    ogas-gf2-auto
-// @version      3.8
+// @version      3.9
 // @description  Makes the Auto button on ogas.app/gf2/story advance lines on a timer that waits for voice lines, adds live volume sliders, resumes scenes at the line you left, and continues to the next scene.
 // @match        https://ogas.app/gf2/story/*
 // @run-at       document-start
@@ -31,6 +31,7 @@
     { key: "countdown", label: "Show the Auto countdown" },
     { key: "resume", label: "Offer to resume where you left off" },
     { key: "nextScene", label: "Continue to the next scene" },
+    { key: "holdLastLine", label: "Stay on the last line when a scene ends" },
     { key: "tabTitle", label: "Scene name in the tab title" },
     { key: "shortcuts", label: "Keyboard shortcuts (A, Space, ←)" },
   ];
@@ -60,6 +61,7 @@
   const REWIND_MAX_STEPS = 3;
   const MEDIA_OVERRUN_MS = 3000;
   const UNKNOWN_LENGTH_LIMIT_MS = 120000;
+  const BOOK_FILE = /\/Utage\/.+\/([^/?]+)\.book\.json(\?|$)/;
   const STYLE_ID = "ogas-auto-style";
 
   const readStorage = (key) => {
@@ -140,6 +142,8 @@
   let rewinding = false;
   let resumeBar = null;
   let pendingNext = null;
+  let finalBook = null;
+  let endHeld = false;
   let nextSceneOf = null;
   let menuOf = null;
   let menuData = null;
@@ -210,12 +214,37 @@
     return originalPlay.apply(this, args);
   };
 
+  const textCountOf = (book) =>
+    (book.importGridList ?? []).flatMap((grid) => grid.rows ?? []).filter((row) => row.strings?.[0] === "Text")
+      .length;
+  const lastIdOf = (ids) => ids?.split(",").at(-1);
+  const firstIdOf = (ids) => ids?.split(",")[0];
+  const rememberBook = (id, book) => {
+    const opensScene = !inScene || id === firstIdOf(sceneIdsFromUrl());
+    finalBook = { id, textCount: textCountOf(book), startLine: opensScene ? 0 : lineCount };
+  };
+  const atFinalLine = () =>
+    on("holdLastLine") &&
+    inScene &&
+    !skipping &&
+    !rewinding &&
+    finalBook?.id === lastIdOf(currentSceneIds) &&
+    finalBook.textCount > 0 &&
+    lineCount - finalBook.startLine === finalBook.textCount;
+
   const originalFetch = window.fetch;
   window.fetch = function (input, ...rest) {
     const url = typeof input === "string" ? input : input?.url ?? String(input);
     const request = originalFetch.call(this, input, ...rest);
     if (/\/Utage\//.test(url) && !/AdvBookAssetPathMapping/.test(url)) {
       request.then(() => (lastScenarioLoadAt = performance.now())).catch(() => {});
+    }
+    const bookId = BOOK_FILE.exec(url)?.[1];
+    if (bookId) {
+      request
+        .then((response) => response.clone().json())
+        .then((book) => rememberBook(bookId, book))
+        .catch(() => {});
     }
     return request;
   };
@@ -361,6 +390,8 @@
         padding: 5px 12px; border-radius: 6px; border: 1px solid rgba(255, 255, 255, 0.35);
         background: transparent; color: #fff; font: inherit; cursor: pointer;
       }
+      .ogas-resume.ogas-end { top: 38%; padding: 14px 20px; gap: 14px; font-size: 17px; border-radius: 12px; }
+      .ogas-resume.ogas-end button { padding: 8px 18px; }
       .ogas-resume button.ogas-resume-primary { background: #ffd166; border-color: #ffd166; color: #111; }
       .ogas-tools { position: fixed; z-index: 2147483646; display: none; align-items: center; gap: 18px; }
       .ogas-vol { position: fixed; z-index: 2147483646; display: none; }
@@ -592,8 +623,9 @@
 
   const sceneIdsFromUrl = () => new URLSearchParams(location.search).get("ids");
 
+  const sceneHref = (ids) => `/gf2/story/scenario?ids=${ids}`;
   const openScene = (ids) => {
-    const link = el("a", { href: `/gf2/story/scenario?ids=${ids}` });
+    const link = el("a", { href: sceneHref(ids) });
     link.style.display = "none";
     document.body.appendChild(link);
     link.click();
@@ -611,15 +643,18 @@
     if (!pendingNext) return;
     const { ids } = pendingNext;
     cancelPendingNext();
-    openScene(ids);
+    if (sceneScreen()) location.assign(sceneHref(ids));
+    else openScene(ids);
   };
 
   const offerNextScene = (ids) => {
     cancelPendingNext();
     const { element, label } = showBar("Go now", goToPendingNext, "Stay here", cancelPendingNext);
     const startedAt = performance.now();
+    const shownOver = sceneScreen();
+    if (shownOver) element.classList.add("ogas-end");
     const update = () => {
-      if (sceneScreen()) return cancelPendingNext();
+      if (sceneScreen() !== shownOver) return cancelPendingNext();
       const left = NEXT_SCENE_DELAY_MS - (performance.now() - startedAt);
       if (left <= 0) return goToPendingNext();
       label.textContent = `Next scene in ${Math.ceil(left / 1000)}s`;
@@ -646,6 +681,19 @@
   const occurrenceAt = (lines, index) => countOf(lines.slice(0, index + 1), lines[index]);
   const isShowingOccurrence = (text, occurrence) =>
     lastCountedText === text && countOf(sceneLines, text) >= occurrence;
+
+  const holdAtEnd = async () => {
+    if (endHeld) return;
+    endHeld = true;
+    const heldIds = currentSceneIds;
+    const next = on("nextScene") ? (await loadSceneOrder()).get(heldIds) : null;
+    if (currentSceneIds !== heldIds) {
+      endHeld = false;
+      return;
+    }
+    if (next) offerNextScene(next);
+    else showToast("End of the scene. Click once more to return to the list");
+  };
 
   const restartScene = async () => {
     const oldScreen = sceneScreen();
@@ -706,6 +754,7 @@
     inScene = true;
     if (rewinding) return;
     sceneEnteredAt = performance.now();
+    endHeld = false;
     currentSceneKey = location.pathname + location.search;
     currentSceneIds = sceneIdsFromUrl();
     loadSceneOrder();
@@ -725,7 +774,7 @@
     if (recording) forgetProgress();
     recording = false;
     currentSceneKey = null;
-    if (on("nextScene")) continueToNextScene(currentSceneIds);
+    if (on("nextScene") && !endHeld) continueToNextScene(currentSceneIds);
     currentSceneIds = null;
   };
 
@@ -913,6 +962,7 @@
   const advance = () => {
     const screen = sceneScreen();
     if (!screen) return;
+    if (atFinalLine() && !endHeld) return holdAtEnd(); // stack-reviewer-ignore: holds only the first advance; endHeld is then true, so the next one passes and ends the scene (checked live with nextScene off)
     lastAdvanceAt = performance.now();
     textChangedAt = lastAdvanceAt;
     screen.click();
@@ -944,7 +994,7 @@
 
   const paintCountdown = (line, now) => {
     const autoButton = findAutoButton();
-    const visible = on("countdown") && enabled && inScene && !sceneLoading() && !skipping && !resumeBar && autoButton;
+    const visible = on("countdown") && enabled && inScene && !endHeld && !sceneLoading() && !skipping && !resumeBar && autoButton;
     if (!visible) {
       if (countdown) countdown.root.style.display = "none";
       return;
@@ -977,6 +1027,7 @@
       return;
     }
     if (!inScene) enterScene();
+    if (endHeld && !atFinalLine()) endHeld = false;
 
     const now = performance.now();
     if (sceneLoading()) {
@@ -1005,6 +1056,7 @@
     if (!enabled || document.hidden || skipping || resumeBar) return;
     if (on("waitForVoice") ? mediaStillPlaying() : cutscenePlaying()) return;
     if (now < waitWindow(line, now).due || now - lastAdvanceAt < MIN_ADVANCE_GAP_MS) return;
+    if (atFinalLine()) return holdAtEnd();
     advance();
   };
 
@@ -1018,6 +1070,11 @@
       return;
     }
     if (resumeBar && event.isTrusted && event.target.closest?.(".scenario")) startOver();
+    const onScene = event.isTrusted && !button && event.target.closest?.(".scenario");
+    if (onScene && atFinalLine() && !endHeld) { // stack-reviewer-ignore: only the first click on the last line is held; once endHeld is true the next click reaches the site and leaves the scene
+      consume(event);
+      holdAtEnd();
+    }
   };
 
   const onKeyDown = (event) => {

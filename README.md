@@ -4,7 +4,7 @@ Userscripts for the [EXILIUM Story Archive](https://ogas.app/gf2/story/), instal
 
 | Script | What it does |
 | --- | --- |
-| `ogas-gf2-auto.user.js` | A working Auto mode that waits for voice lines, a speed control, volume sliders, resume at the line you left, continue to the next scene, the scene name in the tab title, keyboard shortcuts and a Settings panel to turn each of these off. |
+| `ogas-gf2-auto.user.js` | A working Auto mode that waits for voice lines, a speed control, volume sliders, resume at the line you left, continue to the next scene from its last line, the scene name in the tab title, keyboard shortcuts and a Settings panel to turn each of these off. |
 | `ogas-gf2-deck-bridge.user.js` | Relays the Stream Deck "GFL2" key to the Auto script (`next`, `auto`). Set its token from the Violentmonkey menu. |
 
 ## Publishing
