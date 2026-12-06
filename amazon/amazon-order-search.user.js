@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amazon.co.jp order search
 // @namespace    personal
-// @version      0.1.2
+// @version      0.2.0
 // @description  Fuzzy, translated search across every Amazon.co.jp order, using Chrome's built-in Translator
 // @match        https://www.amazon.co.jp/your-orders/*
 // @match        https://www.amazon.co.jp/gp/your-account/order-history*
@@ -11,6 +11,7 @@
 // @match        https://www.amazon.co.jp/-/*/gp/css/order-history*
 // @downloadURL  https://raw.githubusercontent.com/xiankai/userscripts/main/amazon/amazon-order-search.user.js
 // @updateURL    https://raw.githubusercontent.com/xiankai/userscripts/main/amazon/amazon-order-search.user.js
+// @noframes
 // @grant        none
 // @run-at       document-idle
 // ==/UserScript==
@@ -19,14 +20,18 @@
   const STORE_KEY = 'amazon-order-search:v1';
   const PAGE_SIZE = 10;
   const FETCH_GAP_MS = 700;
+  const PAGE_LOAD_TIMEOUT_MS = 30000;
+  const RENDER_TIMEOUT_MS = 10000;
+  const RENDER_SETTLE_MS = 500;
   const MAX_RESULTS = 100;
   const ORDER_ID = /\b(?:\d{3}|D\d{2})-\d{7}-\d{7}\b/;
   const JP_DATE = /(\d{4})年(\d{1,2})月(\d{1,2})日/;
   const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august',
     'september', 'october', 'november', 'december'];
-  const MONTH_NAME = `(${MONTHS.join('|')})`;
-  const EN_DATE_MONTH_FIRST = new RegExp(`\\b${MONTH_NAME} (\\d{1,2}),? (\\d{4})\\b`, 'i');
-  const EN_DATE_DAY_FIRST = new RegExp(`\\b(\\d{1,2}) ${MONTH_NAME},? (\\d{4})\\b`, 'i');
+  const MONTH_WORDS = [...MONTHS, 'sept', ...MONTHS.map(month => month.slice(0, 3))];
+  const MONTH_NAME = `(${MONTH_WORDS.join('|')})\\.?(?![a-z])`;
+  const EN_DATE_MONTH_FIRST = new RegExp(`\\b${MONTH_NAME} (\\d{1,2}),? (\\d{4})(?!\\d)`, 'i');
+  const EN_DATE_DAY_FIRST = new RegExp(`(?<!\\d)(\\d{1,2}) ${MONTH_NAME},? (\\d{4})(?!\\d)`, 'i');
   const LANGUAGE_PREFIX = /^\/-\/[a-z]{2}(?=\/)/;
   const YEN = /[￥¥]\s?([\d,]+)/;
   const ASIN_HREF = /\/(?:dp|gp\/product)\/([A-Z0-9]{10})/;
@@ -71,7 +76,7 @@
   }
 
   const isoDate = (year, month, day) => `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-  const monthNumber = name => MONTHS.indexOf(name.toLowerCase()) + 1;
+  const monthNumber = name => MONTHS.findIndex(month => month.startsWith(name.slice(0, 3).toLowerCase())) + 1;
 
   function orderDate(text) {
     const japanese = text.match(JP_DATE);
@@ -107,25 +112,55 @@
     return productsIn(card).map(product => ({ ...product, orderId, date, total }));
   }
 
-  async function fetchHistoryPage({ path, param }, year, startIndex) {
+  async function waitUntil(condition, timeoutMs) {
+    const deadline = Date.now() + timeoutMs;
+    while (!condition() && Date.now() < deadline) await sleep(250);
+  }
+
+  function loadFrame(url) {
+    const frame = document.createElement('iframe');
+    frame.setAttribute('aria-hidden', 'true');
+    frame.style.cssText = 'position: fixed; left: 0; top: 0; width: 1280px; height: 6000px; opacity: 0; pointer-events: none; z-index: -1; border: 0;';
+    const loaded = new Promise((resolve, reject) => {
+      frame.addEventListener('load', resolve, { once: true });
+      setTimeout(() => reject(new Error(`timed out loading ${url}`)), PAGE_LOAD_TIMEOUT_MS);
+    });
+    frame.src = url;
+    document.body.append(frame);
+    return { frame, loaded };
+  }
+
+  const cardIsRendered = card => productsIn(card).length > 0;
+
+  async function readHistoryPage({ path, param }, year, startIndex) {
     const url = `${path}?${param}=year-${year}&startIndex=${startIndex}`;
-    const response = await fetch(url, { credentials: 'include' });
-    if (response.url.includes('/ap/signin')) throw new Error('Amazon wants you to sign in again; do that, then sync');
-    if (!response.ok) throw new Error(`HTTP ${response.status} for ${url}`);
-    return new DOMParser().parseFromString(await response.text(), 'text/html');
+    const { frame, loaded } = loadFrame(url);
+    try {
+      await loaded;
+      const doc = frame.contentDocument;
+      if (doc.location.pathname.includes('/ap/signin')) throw new Error('Amazon wants you to sign in again; do that, then sync');
+      await waitUntil(() => orderCards(doc).some(cardIsRendered), RENDER_TIMEOUT_MS);
+      await sleep(RENDER_SETTLE_MS);
+      const cards = orderCards(doc);
+      const items = cards.flatMap(parseCard);
+      if (cards.length && !items.length) throw new Error(`found ${cards.length} orders on ${url} but could not read any of them`);
+      return { cardCount: cards.length, items };
+    } finally {
+      frame.remove();
+    }
   }
 
   async function scrapeYear(setup, year, onPage) {
     const items = [];
     const seenOrders = new Set();
     for (let startIndex = 0; ; startIndex += PAGE_SIZE) {
-      const cards = orderCards(await fetchHistoryPage(setup, year, startIndex));
-      const fresh = cards.flatMap(parseCard).filter(item => !seenOrders.has(item.orderId));
+      const page = await readHistoryPage(setup, year, startIndex);
+      const fresh = page.items.filter(item => !seenOrders.has(item.orderId));
       if (!fresh.length) return items;
       fresh.forEach(item => seenOrders.add(item.orderId));
       items.push(...fresh);
       onPage(year, startIndex / PAGE_SIZE + 1, items.length);
-      if (cards.length < PAGE_SIZE) return items;
+      if (page.cardCount < PAGE_SIZE) return items;
       await sleep(FETCH_GAP_MS);
     }
   }
@@ -254,6 +289,7 @@
     .toggle { position: fixed; right: 20px; bottom: 20px; z-index: 2147483646; padding: 10px 14px;
       border-radius: 20px; border: 0; background: #232f3e; color: #fff; font-size: 14px; cursor: pointer;
       box-shadow: 0 2px 8px rgba(0,0,0,.3); }
+    .toggle[hidden] { display: none; }
     .panel { position: fixed; top: 0; right: 0; bottom: 0; width: min(520px, 100vw); z-index: 2147483647;
       background: #fff; color: #111; box-shadow: -4px 0 16px rgba(0,0,0,.2); display: flex; flex-direction: column; }
     .panel[hidden] { display: none; }
@@ -279,7 +315,7 @@
 
   const PANEL_HTML = `
     <style>${STYLES}</style>
-    <button class="toggle" type="button">注文を検索</button>
+    <button class="toggle" type="button">Smart search</button>
     <section class="panel" hidden>
       <header>
         <div class="row">
@@ -295,6 +331,45 @@
       <ol></ol>
     </section>
   `;
+
+  const HEADER_TOGGLE_STYLES = `
+    :host { all: initial; }
+    button { font: 600 15px system-ui, sans-serif; padding: 10px 22px; border-radius: 999px; cursor: pointer;
+      border: 2px solid #232f3e; background: #fff; color: #232f3e; }
+    button:hover { background: #f0f2f2; }
+  `;
+  const ORDER_SEARCH_INPUT = 'input[name="search"], #searchOrdersInput, input[placeholder*="orders" i], input[placeholder*="注文"]';
+
+  function headerPlacement() {
+    const form = document.querySelector(ORDER_SEARCH_INPUT)?.closest('form');
+    const heading = document.querySelector('h1');
+    if (!form || !heading) return null;
+    let column = form;
+    while (column.parentElement && !column.parentElement.contains(heading)) column = column.parentElement;
+    const row = column.parentElement;
+    if (!row) return null;
+    if (getComputedStyle(row).display.includes('flex')) {
+      return { before: column, hostStyle: 'flex: 1; display: flex; justify-content: center; align-items: center;' };
+    }
+    return { before: form, hostStyle: 'display: inline-block; margin-right: 12px; vertical-align: middle;' };
+  }
+
+  function mountHeaderToggle(onClick) {
+    const placement = headerPlacement();
+    if (!placement) return false;
+    const host = document.createElement('div');
+    host.style.cssText = placement.hostStyle;
+    placement.before.before(host);
+    const root = host.attachShadow({ mode: 'open' });
+    const style = document.createElement('style');
+    style.textContent = HEADER_TOGGLE_STYLES;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = 'Smart search';
+    button.addEventListener('click', onClick);
+    root.append(style, button);
+    return true;
+  }
 
   function resultHtml(item) {
     const details = `/gp/your-account/order-details?orderID=${encodeURIComponent(item.orderId)}`;
@@ -416,7 +491,9 @@
       translators(false, () => {}).then(found => { tools = found; }).catch(() => {});
     }
 
-    $('.toggle').addEventListener('click', () => (panel.hidden ? open() : (panel.hidden = true)));
+    const togglePanel = () => (panel.hidden ? open() : (panel.hidden = true));
+    $('.toggle').addEventListener('click', togglePanel);
+    $('.toggle').hidden = mountHeaderToggle(togglePanel);
     $('.close').addEventListener('click', () => { panel.hidden = true; });
     $('.sync').addEventListener('click', () => sync(false));
     $('.resync').addEventListener('click', () => sync(true));
