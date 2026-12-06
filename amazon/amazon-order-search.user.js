@@ -28,7 +28,8 @@
   const JP_DATE = /(\d{4})年(\d{1,2})月(\d{1,2})日/;
   const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august',
     'september', 'october', 'november', 'december'];
-  const MONTH_NAME = `(${MONTHS.map(month => month.slice(0, 3)).join('|')})[a-z]*\\.?`;
+  const MONTH_WORDS = [...MONTHS, 'sept', ...MONTHS.map(month => month.slice(0, 3))];
+  const MONTH_NAME = `(${MONTH_WORDS.join('|')})\\.?(?![a-z])`;
   const EN_DATE_MONTH_FIRST = new RegExp(`\\b${MONTH_NAME} (\\d{1,2}),? (\\d{4})(?!\\d)`, 'i');
   const EN_DATE_DAY_FIRST = new RegExp(`(?<!\\d)(\\d{1,2}) ${MONTH_NAME},? (\\d{4})(?!\\d)`, 'i');
   const LANGUAGE_PREFIX = /^\/-\/[a-z]{2}(?=\/)/;
