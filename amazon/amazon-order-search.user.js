@@ -1,13 +1,13 @@
 // ==UserScript==
 // @name         Amazon.co.jp order search
 // @namespace    personal
-// @version      0.1.0
+// @version      0.1.1
 // @description  Fuzzy, translated search across every Amazon.co.jp order, using Chrome's built-in Translator
 // @match        https://www.amazon.co.jp/your-orders/*
 // @match        https://www.amazon.co.jp/gp/your-account/order-history*
 // @match        https://www.amazon.co.jp/gp/css/order-history*
-// @downloadURL  https://dufs.tailscale.bespectacledcyborg.com/userscripts/amazon-order-search.user.js
-// @updateURL    https://dufs.tailscale.bespectacledcyborg.com/userscripts/amazon-order-search.user.js
+// @downloadURL  https://raw.githubusercontent.com/xiankai/userscripts/main/amazon/amazon-order-search.user.js
+// @updateURL    https://raw.githubusercontent.com/xiankai/userscripts/main/amazon/amazon-order-search.user.js
 // @grant        none
 // @run-at       document-idle
 // ==/UserScript==
