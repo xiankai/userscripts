@@ -1,11 +1,14 @@
 // ==UserScript==
 // @name         Amazon.co.jp order search
 // @namespace    personal
-// @version      0.1.1
+// @version      0.1.2
 // @description  Fuzzy, translated search across every Amazon.co.jp order, using Chrome's built-in Translator
 // @match        https://www.amazon.co.jp/your-orders/*
 // @match        https://www.amazon.co.jp/gp/your-account/order-history*
 // @match        https://www.amazon.co.jp/gp/css/order-history*
+// @match        https://www.amazon.co.jp/-/*/your-orders/*
+// @match        https://www.amazon.co.jp/-/*/gp/your-account/order-history*
+// @match        https://www.amazon.co.jp/-/*/gp/css/order-history*
 // @downloadURL  https://raw.githubusercontent.com/xiankai/userscripts/main/amazon/amazon-order-search.user.js
 // @updateURL    https://raw.githubusercontent.com/xiankai/userscripts/main/amazon/amazon-order-search.user.js
 // @grant        none
@@ -19,6 +22,12 @@
   const MAX_RESULTS = 100;
   const ORDER_ID = /\b(?:\d{3}|D\d{2})-\d{7}-\d{7}\b/;
   const JP_DATE = /(\d{4})年(\d{1,2})月(\d{1,2})日/;
+  const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august',
+    'september', 'october', 'november', 'december'];
+  const MONTH_NAME = `(${MONTHS.join('|')})`;
+  const EN_DATE_MONTH_FIRST = new RegExp(`\\b${MONTH_NAME} (\\d{1,2}),? (\\d{4})\\b`, 'i');
+  const EN_DATE_DAY_FIRST = new RegExp(`\\b(\\d{1,2}) ${MONTH_NAME},? (\\d{4})\\b`, 'i');
+  const LANGUAGE_PREFIX = /^\/-\/[a-z]{2}(?=\/)/;
   const YEN = /[￥¥]\s?([\d,]+)/;
   const ASIN_HREF = /\/(?:dp|gp\/product)\/([A-Z0-9]{10})/;
   const YEAR_OPTION = /year-(\d{4})/;
@@ -48,7 +57,9 @@
       ? [...select.options].map(o => Number(o.value.match(YEAR_OPTION)?.[1])).filter(Boolean)
       : Array.from({ length: thisYear - 1999 }, (_, i) => thisYear - i);
     return {
-      path: location.pathname.startsWith('/your-orders') ? '/your-orders/orders' : location.pathname,
+      path: location.pathname.includes('/your-orders/')
+        ? `${location.pathname.match(LANGUAGE_PREFIX)?.[0] ?? ''}/your-orders/orders`
+        : location.pathname,
       param: select?.name || 'timeFilter',
       years: [...new Set(years)].sort((a, b) => b - a),
     };
@@ -59,10 +70,17 @@
     return cards.length ? [...cards] : [...doc.querySelectorAll('.a-box-group.order')];
   }
 
-  function isoDate(match) {
-    if (!match) return null;
-    const [, y, m, d] = match;
-    return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
+  const isoDate = (year, month, day) => `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  const monthNumber = name => MONTHS.indexOf(name.toLowerCase()) + 1;
+
+  function orderDate(text) {
+    const japanese = text.match(JP_DATE);
+    if (japanese) return isoDate(japanese[1], japanese[2], japanese[3]);
+    const monthFirst = text.match(EN_DATE_MONTH_FIRST);
+    if (monthFirst) return isoDate(monthFirst[3], monthNumber(monthFirst[1]), monthFirst[2]);
+    const dayFirst = text.match(EN_DATE_DAY_FIRST);
+    if (dayFirst) return isoDate(dayFirst[3], monthNumber(dayFirst[2]), dayFirst[1]);
+    return null;
   }
 
   function productsIn(card) {
@@ -84,7 +102,7 @@
     const text = card.textContent.replace(/\s+/g, ' ');
     const orderId = text.match(ORDER_ID)?.[0];
     if (!orderId) return [];
-    const date = isoDate(text.match(JP_DATE));
+    const date = orderDate(text);
     const total = text.match(YEN)?.[1]?.replace(/,/g, '') ?? null;
     return productsIn(card).map(product => ({ ...product, orderId, date, total }));
   }
