@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amazon.co.jp order search
 // @namespace    personal
-// @version      0.2.0
+// @version      0.3.0
 // @description  Fuzzy, translated search across every Amazon.co.jp order, using Chrome's built-in Translator
 // @match        https://www.amazon.co.jp/your-orders/*
 // @match        https://www.amazon.co.jp/gp/your-account/order-history*
@@ -17,8 +17,7 @@
 // ==/UserScript==
 
 (() => {
-  const STORE_KEY = 'amazon-order-search:v1';
-  const PAGE_SIZE = 10;
+  const STORE_KEY = 'amazon-order-search:v2';
   const FETCH_GAP_MS = 700;
   const PAGE_LOAD_TIMEOUT_MS = 30000;
   const RENDER_TIMEOUT_MS = 10000;
@@ -32,13 +31,14 @@
   const MONTH_NAME = `(${MONTH_WORDS.join('|')})\\.?(?![a-z])`;
   const EN_DATE_MONTH_FIRST = new RegExp(`\\b${MONTH_NAME} (\\d{1,2}),? (\\d{4})(?!\\d)`, 'i');
   const EN_DATE_DAY_FIRST = new RegExp(`(?<!\\d)(\\d{1,2}) ${MONTH_NAME},? (\\d{4})(?!\\d)`, 'i');
-  const LANGUAGE_PREFIX = /^\/-\/[a-z]{2}(?=\/)/;
+  const YEAR_SWITCH_TIMEOUT_MS = 8000;
+  const ORDERS_PLACED = /(\d[\d,]*)\s+orders?\s+placed|(\d[\d,]*)\s*件の注文/i;
   const YEN = /[￥¥]\s?([\d,]+)/;
   const ASIN_HREF = /\/(?:dp|gp\/product)\/([A-Z0-9]{10})/;
   const YEAR_OPTION = /year-(\d{4})/;
 
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-  const emptyStore = () => ({ items: {}, syncedYears: [], lastSync: null });
+  const emptyStore = () => ({ items: {}, syncedYears: [], shortfalls: {}, lastSync: null });
 
   function loadStore() {
     try {
@@ -55,19 +55,35 @@
       [...select.options].some(option => YEAR_OPTION.test(option.value)));
   }
 
-  function historySetup() {
+  function historyYears() {
     const select = yearFilterSelect(document);
     const thisYear = new Date().getFullYear();
     const years = select
       ? [...select.options].map(o => Number(o.value.match(YEAR_OPTION)?.[1])).filter(Boolean)
       : Array.from({ length: thisYear - 1999 }, (_, i) => thisYear - i);
-    return {
-      path: location.pathname.includes('/your-orders/')
-        ? `${location.pathname.match(LANGUAGE_PREFIX)?.[0] ?? ''}/your-orders/orders`
-        : location.pathname,
-      param: select?.name || 'timeFilter',
-      years: [...new Set(years)].sort((a, b) => b - a),
-    };
+    return [...new Set(years)].sort((a, b) => b - a);
+  }
+
+  function yearUrlFromFilterForm(year) {
+    const select = yearFilterSelect(document);
+    const form = select?.form;
+    if (!form) return `${location.pathname}?timeFilter=year-${year}`;
+    const url = new URL(form.getAttribute('action') || location.pathname, location.href);
+    const params = new URLSearchParams(new FormData(form));
+    params.set(select.name, `year-${year}`);
+    url.search = params.toString();
+    return url.href;
+  }
+
+  const shownYear = doc => Number(yearFilterSelect(doc)?.value.match(YEAR_OPTION)?.[1]) || null;
+
+  function ordersPlaced(doc) {
+    const match = doc.body.innerText.match(ORDERS_PLACED);
+    return match ? Number((match[1] ?? match[2]).replace(/,/g, '')) : null;
+  }
+
+  function nextPageUrl(doc) {
+    return doc.querySelector('.a-pagination .a-last:not(.a-disabled) a[href]')?.href ?? null;
   }
 
   function orderCards(doc) {
@@ -117,51 +133,85 @@
     while (!condition() && Date.now() < deadline) await sleep(250);
   }
 
-  function loadFrame(url) {
+  function hiddenFrame() {
     const frame = document.createElement('iframe');
     frame.setAttribute('aria-hidden', 'true');
     frame.style.cssText = 'position: fixed; left: 0; top: 0; width: 1280px; height: 6000px; opacity: 0; pointer-events: none; z-index: -1; border: 0;';
-    const loaded = new Promise((resolve, reject) => {
-      frame.addEventListener('load', resolve, { once: true });
-      setTimeout(() => reject(new Error(`timed out loading ${url}`)), PAGE_LOAD_TIMEOUT_MS);
-    });
-    frame.src = url;
     document.body.append(frame);
-    return { frame, loaded };
+    return frame;
+  }
+
+  function nextLoad(frame, timeoutMs) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('timed out waiting for an order page to load')), timeoutMs);
+      frame.addEventListener('load', () => { clearTimeout(timer); resolve(); }, { once: true });
+    });
+  }
+
+  async function navigate(frame, url) {
+    const loaded = nextLoad(frame, PAGE_LOAD_TIMEOUT_MS);
+    frame.src = url;
+    await loaded;
+    if (frame.contentDocument.location.pathname.includes('/ap/signin')) {
+      throw new Error('Amazon wants you to sign in again; do that, then sync');
+    }
+  }
+
+  async function switchYearWithDropdown(frame, year) {
+    const select = yearFilterSelect(frame.contentDocument);
+    if (!select) return;
+    const switched = nextLoad(frame, YEAR_SWITCH_TIMEOUT_MS);
+    select.value = `year-${year}`;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    try {
+      await switched;
+    } catch {
+      if (!select.form) return;
+      const submitted = nextLoad(frame, PAGE_LOAD_TIMEOUT_MS);
+      select.form.submit();
+      await submitted;
+    }
+  }
+
+  async function openYear(frame, year) {
+    await navigate(frame, yearUrlFromFilterForm(year));
+    if (shownYear(frame.contentDocument) === year) return;
+    await switchYearWithDropdown(frame, year);
+    const shown = shownYear(frame.contentDocument);
+    if (shown !== year) throw new Error(`asked Amazon for ${year} but it showed ${shown ?? 'no year'}`);
   }
 
   const cardIsRendered = card => productsIn(card).length > 0;
 
-  async function readHistoryPage({ path, param }, year, startIndex) {
-    const url = `${path}?${param}=year-${year}&startIndex=${startIndex}`;
-    const { frame, loaded } = loadFrame(url);
-    try {
-      await loaded;
-      const doc = frame.contentDocument;
-      if (doc.location.pathname.includes('/ap/signin')) throw new Error('Amazon wants you to sign in again; do that, then sync');
-      await waitUntil(() => orderCards(doc).some(cardIsRendered), RENDER_TIMEOUT_MS);
-      await sleep(RENDER_SETTLE_MS);
-      const cards = orderCards(doc);
-      const items = cards.flatMap(parseCard);
-      if (cards.length && !items.length) throw new Error(`found ${cards.length} orders on ${url} but could not read any of them`);
-      return { cardCount: cards.length, items };
-    } finally {
-      frame.remove();
-    }
+  async function readRenderedPage(doc) {
+    await waitUntil(() => orderCards(doc).some(cardIsRendered), RENDER_TIMEOUT_MS);
+    await sleep(RENDER_SETTLE_MS);
+    const cards = orderCards(doc);
+    const items = cards.flatMap(parseCard);
+    if (cards.length && !items.length) throw new Error(`found ${cards.length} orders but could not read any of them`);
+    return items;
   }
 
-  async function scrapeYear(setup, year, onPage) {
-    const items = [];
-    const seenOrders = new Set();
-    for (let startIndex = 0; ; startIndex += PAGE_SIZE) {
-      const page = await readHistoryPage(setup, year, startIndex);
-      const fresh = page.items.filter(item => !seenOrders.has(item.orderId));
-      if (!fresh.length) return items;
-      fresh.forEach(item => seenOrders.add(item.orderId));
-      items.push(...fresh);
-      onPage(year, startIndex / PAGE_SIZE + 1, items.length);
-      if (page.cardCount < PAGE_SIZE) return items;
-      await sleep(FETCH_GAP_MS);
+  async function scrapeYear(year, onPage) {
+    const frame = hiddenFrame();
+    try {
+      await openYear(frame, year);
+      const expected = ordersPlaced(frame.contentDocument);
+      const items = [];
+      const seenOrders = new Set();
+      for (let page = 1; ; page++) {
+        const doc = frame.contentDocument;
+        const fresh = (await readRenderedPage(doc)).filter(item => !seenOrders.has(item.orderId));
+        fresh.forEach(item => seenOrders.add(item.orderId));
+        items.push(...fresh);
+        onPage(year, page, items.length);
+        const next = nextPageUrl(doc);
+        if (!next || !fresh.length) return { items, ordersRead: seenOrders.size, expected };
+        await sleep(FETCH_GAP_MS);
+        await navigate(frame, next);
+      }
+    } finally {
+      frame.remove();
     }
   }
 
@@ -411,6 +461,7 @@
         `${items.length.toLocaleString()} items, ${years[0]}–${years[years.length - 1]}`,
         store.lastSync && `synced ${store.lastSync.slice(0, 10)}`,
         untranslated && `${untranslated} not yet translated`,
+        ...Object.entries(store.shortfalls ?? {}).map(([year, read]) => `${year}: only ${read} read`),
         !self.Translator && 'Chrome Translator API unavailable: English search covers original titles only',
       ];
       return parts.filter(Boolean).join(' · ');
@@ -442,13 +493,15 @@
         const pendingTools = translators(true, loaded => { downloaded = loaded; })
           .catch(() => ({ toEnglish: null, toJapanese: null }));
         if (everything) store.syncedYears = [];
-        const setup = historySetup();
-        const newest = setup.years[0];
-        const todo = setup.years.filter(year => year === newest || !store.syncedYears.includes(year));
+        const years = historyYears();
+        const todo = years.filter(year => year === years[0] || !store.syncedYears.includes(year));
+        store.shortfalls ??= {};
         for (const year of todo) {
-          const items = await scrapeYear(setup, year, (y, page, count) => {
+          const { items, ordersRead, expected } = await scrapeYear(year, (y, page, count) => {
             status.textContent = `Reading ${y}, page ${page} (${count} items)…`;
           });
+          if (expected && ordersRead < expected) store.shortfalls[year] = `${ordersRead} of ${expected} orders`;
+          else delete store.shortfalls[year];
           for (const item of items) {
             const key = `${item.orderId}:${item.asin}`;
             store.items[key] = { ...item, titleEn: store.items[key]?.titleEn };
