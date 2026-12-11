@@ -1,8 +1,11 @@
 // ==UserScript==
 // @name         Amazon.co.jp order search
-// @namespace    personal
-// @version      0.3.0
+// @namespace    https://github.com/xiankai/userscripts
+// @version      0.3.1
 // @description  Fuzzy, translated search across every Amazon.co.jp order, using Chrome's built-in Translator
+// @author       xiankai
+// @license      MIT
+// @homepageURL  https://github.com/xiankai/userscripts
 // @match        https://www.amazon.co.jp/your-orders/*
 // @match        https://www.amazon.co.jp/gp/your-account/order-history*
 // @match        https://www.amazon.co.jp/gp/css/order-history*

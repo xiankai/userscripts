@@ -1,14 +1,15 @@
 // ==UserScript==
 // @name         EXILIUM Story Archive: working Auto
-// @namespace    ogas-gf2-auto
-// @version      3.15
+// @namespace    https://github.com/xiankai/userscripts
+// @version      3.16
 // @description  Makes the Auto button on ogas.app/gf2/story advance lines on a timer that waits for voice lines, adds live volume sliders, resumes scenes at the line you left, and continues to the next scene.
 // @match        https://ogas.app/gf2/story/*
 // @run-at       document-start
 // @author       xiankai
-// @homepageURL  https://gist.github.com/xiankai/268956d3f95c692086fabdf52d1202ca
-// @downloadURL  https://gist.githubusercontent.com/xiankai/268956d3f95c692086fabdf52d1202ca/raw/ogas-gf2-auto.user.js
-// @updateURL    https://gist.githubusercontent.com/xiankai/268956d3f95c692086fabdf52d1202ca/raw/ogas-gf2-auto.user.js
+// @license      MIT
+// @homepageURL  https://github.com/xiankai/userscripts
+// @downloadURL  https://raw.githubusercontent.com/xiankai/userscripts/main/gf2/ogas-gf2-auto.user.js
+// @updateURL    https://raw.githubusercontent.com/xiankai/userscripts/main/gf2/ogas-gf2-auto.user.js
 // @grant        none
 // ==/UserScript==
 
@@ -30,7 +31,7 @@
   const VOLUME_KEY = "ogas-gf2-volumes";
   const FEATURES_KEY = "ogas-gf2-features";
   const AUTHOR = { name: "xiankai", url: "https://github.com/xiankai" };
-  const SOURCE_URL = "https://gist.github.com/xiankai/268956d3f95c692086fabdf52d1202ca";
+  const SOURCE_URL = "https://github.com/xiankai/userscripts/blob/main/gf2/ogas-gf2-auto.user.js";
   const FEATURES = [
     { key: "waitForVoice", label: "Auto waits for voice lines to finish" },
     { key: "pauseWhenAway", label: "Pause Auto while Script, Log or Hide UI is open" },
