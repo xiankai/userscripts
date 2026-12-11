@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Elmo Patch-Up auto daily
 // @namespace    personal
-// @version      1.1.0
-// @description  One button: play 3 runs (arrow keys, losing as fast as safely possible), then share the results.
+// @version      1.2.0
+// @description  One button: play 3 runs (arrow keys, losing as fast as safely possible), then share the results. Also fixes the site's language menu so English can be picked.
 // @match        https://gf2-h5.haoplay.com/elmo-patch-up/*
 // @downloadURL  https://raw.githubusercontent.com/xiankai/userscripts/main/gf2/elmo-patch-up-auto.user.js
 // @updateURL    https://raw.githubusercontent.com/xiankai/userscripts/main/gf2/elmo-patch-up-auto.user.js
@@ -81,6 +81,18 @@
   function press(key) {
     window.dispatchEvent(new KeyboardEvent('keydown', { key, code: key, bubbles: true, cancelable: true }));
   }
+
+  // ---- site bug fix: the language menu marks English as current on every load, so picking English does nothing ----
+  function fixLangMenu() {
+    for (const el of document.querySelectorAll('.header-tool')) {
+      const vm = el.__vue__;
+      if (!vm || !Array.isArray(vm.langList)) continue;
+      const current = vm.$i18n?.locale || localStorage.getItem('lang');
+      const item = vm.langList.find((l) => l.value === current);
+      if (item && vm.langIndex !== item.id) vm.langIndex = item.id;
+    }
+  }
+  setInterval(fixLangMenu, 1000);
 
   // ---- UI ----
   const box = document.createElement('div');
